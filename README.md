@@ -75,7 +75,7 @@ Clone the repo, then run the installer, which links the folder into each tool's
 user skills directory and creates `~/.oss-contributor/config.yaml`:
 
 ```bash
-git clone https://github.com/<you>/oss-contributor-skill.git
+git clone https://github.com/ArthurWarlop/oss-contributor-skill.git
 cd oss-contributor-skill
 ./install.sh            # Claude Code and Codex; or: ./install.sh claude / ./install.sh codex
 ```
