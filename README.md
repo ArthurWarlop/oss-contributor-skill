@@ -10,20 +10,29 @@ tests it locally, and **asks you before anything is posted**.
 
 ## What it does
 
-1. **Finds candidate repos.** Searches GitHub with `gh` and ranks a shortlist of
-   10 public repositories by:
+1. **Finds candidate repos.** Reads GitHub Trending and searches GitHub with
+   `gh`, then ranks a shortlist of 10 public repositories by:
    - *activity*: commits in the last 30 days and how often maintainers answer
      outside PRs and issues (and how fast);
+   - *trending*: on GitHub Trending today, or growing fast this month;
    - *popularity*: stars and forks (at least 500 stars by default);
-   - *openness*: a CONTRIBUTING file, open "good first issue" / "help wanted"
-     issues, and PRs from outside contributors merged in the last 90 days;
-   - *ethics*: an OSI-approved license, a code of conduct, and no projects
-     whose main purpose is harmful (malware, surveillance, scraping personal
-     data...);
+   - *openness*: PRs from outside contributors merged in the last 90 days, a
+     CONTRIBUTING file, and open "good first issue" / "help wanted" issues
+     (repos with those issues rank higher, but repos without them are still
+     considered);
+   - *ethics*: an OSI-approved open-source license, and no projects whose main
+     purpose is harmful (malware, surveillance, scraping personal data...). A
+     code of conduct raises the rank but is not required;
    - optional filters: language, topic, project size.
 
    Repos whose README, CONTRIBUTING, PR template or AI policy forbid or restrict
    AI-generated contributions are excluded.
+
+   GitHub has no API for Trending, so the skill reads the Trending web page.
+   It reads only the "today" view, because GitHub's robots.txt asks automated
+   tools not to load the weekly and monthly views. For week- and month-scale
+   momentum it measures each repo's new forks through the API instead (GitHub
+   no longer shares when each star was given).
 2. **Analyses one repo at a time**: architecture, tests, open issues, recent
    PRs. It looks for, in order: an unclaimed "good first issue" / "help wanted"
    issue, a reproducible bug (with a test that shows it), or a real gap in docs
@@ -114,6 +123,8 @@ does this) and edit it. Main settings:
 | `languages`, `topics` | `[]` | filter the search, e.g. `[python, go]` |
 | `project_size` | `any` | `small`, `medium` or `large` |
 | `min_stars` / `max_stars` | `500` / none | popularity bounds |
+| `include_trending` | `true` | also consider repos on GitHub Trending today |
+| `require_code_of_conduct` | `false` | `true` drops repos without a code of conduct |
 | `max_prs_per_day` | `3` | daily PR limit |
 | `max_issues_per_day` | `3` | daily issue limit |
 | `revisit_cooldown_days` | `90` | days before a repo can come back |
@@ -131,6 +142,7 @@ config.example.yaml        settings
 templates/pr_body.md       PR description template (with AI disclosure)
 templates/issue_body.md    issue proposal template
 scripts/discover.py        search, check and rank repos; start a run
+scripts/trending.py        read GitHub Trending (today, overall and per language)
 scripts/ai_policy.py       detect "no AI contributions" rules (remote or in a clone)
 scripts/find_issues.py     open help-wanted / good-first issues nobody has claimed
 scripts/check_duplicates.py  look for open PRs/issues/claims covering the same change

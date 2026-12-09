@@ -3,16 +3,24 @@
 
 Usage:
   discover.py [--language python] [--topic cli] [--size small|medium|large]
-              [--min-stars 500] [--count 10] [--pool 50] [--json] [--verbose]
-              [--no-save]
+              [--min-stars 500] [--count 10] [--pool 50] [--no-trending]
+              [--json] [--verbose] [--no-save]
 
-Searches GitHub through `gh`, then checks each candidate for:
+Candidates come from GitHub Trending (today, overall and per configured
+language; see trending.py) and from GitHub search: active repos with
+"good first issue" / "help wanted" issues, other active repos, and new repos
+that gained min_stars within 30 days. Each candidate is then checked for:
   - activity        commits on the default branch in the last 30 days,
                     maintainer response to recent outside PRs and issues
   - popularity      stars and forks (min_stars from config, default 500)
-  - openness        CONTRIBUTING file, open "good first issue" / "help wanted"
-                    issues, PRs from outside contributors merged in 90 days
-  - ethics          OSI-approved license, code of conduct, no harmful purpose
+  - trending        on GitHub Trending today; otherwise new forks in the last
+                    7 and 30 days and how that compares with the repo's usual
+                    pace (GitHub no longer exposes when stars were given)
+  - openness        open "good first issue" / "help wanted" issues (ranked
+                    higher, not required), CONTRIBUTING file, code of conduct
+                    (ranked higher, not required), outside PRs merged in 90 days
+  - ethics          OSI-approved license (read from the LICENSE file when
+                    GitHub cannot classify it), no harmful purpose
   - AI policy       repos whose docs forbid or restrict AI contributions are
                     dropped (see ai_policy.py)
 Repos touched within revisit_cooldown_days (see log.py) are skipped.
@@ -37,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_policy  # noqa: E402
 import log as runlog  # noqa: E402
+import trending  # noqa: E402
 from common import (  # noqa: E402
     GhError, gh_json, graphql, iso, load_config, now_utc, parse_iso, print_json,
     require_gh, viewer_login, warn,
@@ -54,6 +63,26 @@ OSI_LICENSES = {
     "MPL-2.0", "MS-PL", "MS-RL", "MulanPSL-2.0", "NCSA", "OFL-1.1", "OSL-3.0",
     "PostgreSQL", "UPL-1.0", "Unlicense", "Vim", "Zlib",
 }
+
+# When GitHub reports NOASSERTION or OTHER (custom wording, or several licenses
+# in one file), the LICENSE text is matched against these. A file that offers
+# any OSI license for the main code counts as open source, even if some
+# folders (often "ee/") are under other terms.
+LICENSE_TEXT_PATTERNS = [
+    ("MIT", re.compile(r"\bMIT\b.{0,40}\blicen[cs]e|Permission is hereby granted, free of charge", re.I | re.S)),
+    ("Apache-2.0", re.compile(r"Apache License,?\s+Version 2\.0", re.I)),
+    ("AGPL-3.0", re.compile(r"GNU Affero General Public License", re.I)),
+    ("LGPL", re.compile(r"GNU Lesser General Public License", re.I)),
+    ("GPL", re.compile(r"GNU General Public License", re.I)),
+    ("MPL-2.0", re.compile(r"Mozilla Public License,?\s+(Version|v\.?)\s*2\.0", re.I)),
+    ("BSD", re.compile(r"Redistribution and use in source and binary forms", re.I)),
+    ("ISC", re.compile(r"Permission to use, copy, modify,? and(/or)? distribute this software for any purpose", re.I)),
+    ("EPL-2.0", re.compile(r"Eclipse Public License\s*(-\s*v|,?\s*Version)\s*2\.0", re.I)),
+    ("Unlicense", re.compile(r"This is free and unencumbered software released into the public domain", re.I)),
+]
+NON_OSI_LICENSE_RE = re.compile(
+    r"Elastic License|PolyForm|Business Source License|\bBUSL\b|Commons Clause|Server Side Public License|"
+    r"Functional Source License|Sustainable Use License|non-?commercial", re.I)
 
 # Projects whose main purpose is harmful. Matched as whole words against the
 # name, description and topics. False positives only drop a candidate.
@@ -99,7 +128,8 @@ query($owner: String!, $name: String!, $since: GitTimestamp!, $sample: String!) 
   }
   repository(owner: $owner, name: $name) {
     nameWithOwner url description stargazerCount forkCount diskUsage
-    isArchived isFork isDisabled isPrivate isMirror hasIssuesEnabled pushedAt
+    isArchived isFork isDisabled isPrivate isMirror hasIssuesEnabled pushedAt createdAt
+    recentForks: forks(first: 100, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { createdAt } }
     owner { login }
     primaryLanguage { name }
     repositoryTopics(first: 20) { nodes { topic { name } } }
@@ -124,38 +154,42 @@ query($owner: String!, $name: String!, $since: GitTimestamp!, $sample: String!) 
 # Search
 # --------------------------------------------------------------------------- #
 
-def build_queries(cfg: dict, args) -> list[str]:
+def build_queries(cfg: dict, args) -> list[tuple[str, str]]:
+    """(query, sort) pairs. Repos with beginner-friendly issues get their own
+    queries so they are always well represented, but they are not the only
+    source: other active repos and new fast-rising repos are searched too."""
     since = (now_utc() - timedelta(days=30)).strftime("%Y-%m-%d")
     stars = f"stars:>={args.min_stars}" if not cfg.get("max_stars") else f"stars:{args.min_stars}..{cfg['max_stars']}"
-    base = f"{stars} pushed:>={since} archived:false is:public fork:false mirror:false"
+    flags = "archived:false is:public fork:false mirror:false"
+    active = f"{stars} pushed:>={since} {flags}"
+    rising = f"{stars} created:>={since} {flags}"  # reached min_stars within 30 days
     lo, hi = SIZE_KB.get(args.size, (None, None))
-    if lo or hi:
-        base += f" size:{lo or 0}..{hi}" if hi else f" size:>={lo}"
+    size = (f" size:{lo or 0}..{hi}" if hi else f" size:>={lo}") if (lo or hi) else ""
     languages = args.language or cfg["languages"] or [None]
     topics = args.topic or cfg["topics"] or [None]
     queries = []
     for lang in languages:
         for topic in topics:
-            for label_q in ("good-first-issues:>=1", "help-wanted-issues:>=1"):
-                q = f"{base} {label_q}"
-                if lang:
-                    q += f' language:"{lang}"'
-                if topic:
-                    q += f" topic:{topic}"
-                queries.append(q)
+            extra = size + (f' language:"{lang}"' if lang else "") + (f" topic:{topic}" if topic else "")
+            queries += [
+                (f"{active} good-first-issues:>=1{extra}", "updated"),
+                (f"{active} help-wanted-issues:>=1{extra}", "updated"),
+                (f"{active}{extra}", "updated"),
+                (f"{rising}{extra}", "stars"),
+            ]
     return queries
 
 
-def search_candidates(queries: list[str], pool: int) -> list[dict]:
+def search_candidates(queries: list[tuple[str, str]], pool: int) -> list[dict]:
     found: dict[str, dict] = {}
     per_query = max(10, math.ceil(pool / len(queries)))
-    for q in queries:
+    for q, sort in queries:
         page = 1
         taken = 0
         while taken < per_query and page <= 3:
             try:
                 res = gh_json(["api", "-X", "GET", "search/repositories", "-f", f"q={q}",
-                               "-f", "sort=updated", "-f", "order=desc", "-f", "per_page=50",
+                               "-f", f"sort={sort}", "-f", "order=desc", "-f", "per_page=50",
                                "-f", f"page={page}"])
             except GhError as e:
                 warn(f"search failed for {q!r}: {e}")
@@ -255,6 +289,79 @@ def fetch_text(api_url: str) -> str | None:
     return None
 
 
+MIXED_LICENSE_RE = re.compile(r"director(y|ies)|folder|portions of this software|at your option|"
+                              r"dual[- ]licen[cs]e|triple[- ]licen[cs]e|\bor \(ii\)", re.I)
+
+
+def classify_license_text(text: str) -> tuple[str | None, bool]:
+    """(license id, is OSI) for a LICENSE file GitHub could not classify.
+
+    Returns (None, False) when nothing is recognised. A file that names a
+    source-available license (Elastic, PolyForm, BUSL, Commons Clause...) only
+    counts as OSI if it also offers an OSI license as an alternative or for
+    the code outside some folders.
+    """
+    head = text[:20_000]
+    osi = next((name for name, rx in LICENSE_TEXT_PATTERNS if rx.search(head)), None)
+    non_osi = NON_OSI_LICENSE_RE.search(head)
+    if osi and not non_osi:
+        return osi, True
+    if osi and non_osi and MIXED_LICENSE_RE.search(head):
+        return f"{osi} (some parts under other terms)", True
+    if non_osi:
+        return non_osi.group(0), False
+    return None, False
+
+
+def license_from_file(full_name: str) -> tuple[str | None, bool]:
+    try:
+        data = gh_json(["api", f"repos/{full_name}/license"])
+    except GhError:
+        return None, False
+    if not isinstance(data, dict) or data.get("encoding") != "base64":
+        return None, False
+    import base64
+    return classify_license_text(base64.b64decode(data["content"]).decode("utf-8", errors="replace"))
+
+
+def window_count(times: list, days: int, sample_full: bool) -> tuple[int, bool]:
+    """Events in the last `days`, from the most recent event timestamps.
+
+    The API returns at most 100 recent forks. If those 100 all fall inside the
+    window, the count is extrapolated from how long they took to arrive, and
+    the second value is True.
+    """
+    now = now_utc()
+    in_window = sum(1 for t in times if now - t <= timedelta(days=days))
+    if not (sample_full and in_window == len(times)):
+        return in_window, False
+    span_days = max((now - times[0]).total_seconds() / 86400, 1 / 24)
+    return round(len(times) * days / span_days), True
+
+
+def growth_momentum(fork_times: list[str], total_forks: int, created_at: str | None) -> dict:
+    """Week- and month-scale momentum from new forks.
+
+    GitHub no longer exposes when each star was given (the stargazer lists
+    come back empty), but fork dates are still public, and new forks rise and
+    fall with new stars. Being on today's Trending page is checked separately.
+    """
+    times = sorted(parse_iso(s) for s in fork_times if s)
+    full = len(times) >= 100
+    f7, est7 = window_count(times, 7, full)
+    f30, est30 = window_count(times, 30, full)
+    f7, f30 = min(f7, total_forks), min(f30, total_forks)  # extrapolation can overshoot
+    before = total_forks - f30
+    return {
+        "forks_7d": f7,
+        "forks_30d": f30,
+        "estimated": est7 or est30,
+        # Share by which the fork count grew in 30 days (0.25 = +25%).
+        "growth_30d": round(f30 / before, 3) if before > 0 else (1.0 if f30 else 0.0),
+        "created": created_at,
+    }
+
+
 def enrich(full_name: str, cfg: dict) -> dict:
     owner, name = full_name.split("/", 1)
     since = iso(now_utc() - timedelta(days=30))
@@ -301,6 +408,12 @@ def enrich(full_name: str, cfg: dict) -> dict:
     history = ((repo.get("defaultBranchRef") or {}).get("target") or {}).get("history") or {}
     topics = [n["topic"]["name"] for n in repo["repositoryTopics"]["nodes"]]
     lic = (repo.get("licenseInfo") or {}).get("spdxId")
+    osi = lic in OSI_LICENSES
+    license_source = "github"
+    if lic in ("NOASSERTION", "OTHER"):
+        detected, detected_osi = license_from_file(full_name)
+        if detected:
+            lic, osi, license_source = detected, detected_osi, "license file"
 
     return {
         "repo": repo["nameWithOwner"],
@@ -312,7 +425,11 @@ def enrich(full_name: str, cfg: dict) -> dict:
         "forks": repo["forkCount"],
         "size_kb": repo["diskUsage"],
         "license": lic,
-        "osi_license": lic in OSI_LICENSES,
+        "osi_license": osi,
+        "license_source": license_source,
+        "momentum": growth_momentum([n.get("createdAt") for n in (repo.get("recentForks") or {}).get("nodes", [])],
+                                    repo["forkCount"], repo.get("createdAt")),
+        "trending_today": None,  # filled in by main() for repos on the Trending page
         "code_of_conduct": has_coc,
         "contributing": has_contrib_file,
         "issues_enabled": repo["hasIssuesEnabled"],
@@ -335,7 +452,9 @@ def enrich(full_name: str, cfg: dict) -> dict:
 # Filtering and scoring
 # --------------------------------------------------------------------------- #
 
-def exclusion_reasons(r: dict, cfg: dict, min_stars: int) -> list[str]:
+def exclusion_reasons(r: dict, cfg: dict, min_stars: int, filters: dict | None = None) -> list[str]:
+    """Hard filters. Beginner-friendly issues and a code of conduct are not
+    required: they raise the score instead (see score())."""
     reasons = []
     if r["archived"]:
         reasons.append("archived")
@@ -343,16 +462,16 @@ def exclusion_reasons(r: dict, cfg: dict, min_stars: int) -> list[str]:
         reasons.append("issues disabled")
     if r["stars"] < min_stars:
         reasons.append(f"fewer than {min_stars} stars")
+    if cfg.get("max_stars") and r["stars"] > int(cfg["max_stars"]):
+        reasons.append(f"more than {cfg['max_stars']} stars")
     if not r["osi_license"]:
         reasons.append(f"license not OSI-approved ({r['license'] or 'none'})")
-    if cfg["require_code_of_conduct"] and not r["code_of_conduct"]:
+    if cfg.get("require_code_of_conduct") and not r["code_of_conduct"]:
         reasons.append("no code of conduct")
-    if cfg["require_contributing"] and not r["contributing"]:
+    if cfg.get("require_contributing") and not r["contributing"]:
         reasons.append("no CONTRIBUTING file")
     if r["commits_30d"] < int(cfg["min_commits_30d"]):
         reasons.append(f"only {r['commits_30d']} commits in 30 days")
-    if r["help_issues_open"] == 0:
-        reasons.append("no open good-first-issue/help-wanted issues")
     if r["ai_policy"]["verdict"] in ("forbids", "restricts"):
         reasons.append(f"AI policy {r['ai_policy']['verdict']} AI contributions")
     if r["harmful_keywords"]:
@@ -362,10 +481,45 @@ def exclusion_reasons(r: dict, cfg: dict, min_stars: int) -> list[str]:
         reasons.append("maintainers rarely respond to outside PRs/issues")
     if r["outside_prs_merged_90d"] == 0:
         reasons.append("no outside PRs merged in 90 days")
+    # Search applies these filters itself; Trending repos are checked here.
+    f = filters or {}
+    langs = {l.lower() for l in f.get("languages") or []}
+    if langs and (r.get("language") or "").lower() not in langs:
+        reasons.append(f"language {r.get('language') or 'unknown'} not in your filter")
+    topics = {t.lower() for t in f.get("topics") or []}
+    if topics and not topics & {t.lower() for t in r.get("topics") or []}:
+        reasons.append("none of your topics")
+    lo, hi = SIZE_KB.get(f.get("size") or "any", (None, None))
+    if (lo and r["size_kb"] < lo) or (hi and r["size_kb"] > hi):
+        reasons.append(f"size outside {f['size']}")
     return reasons
 
 
-def score(r: dict, min_stars: int) -> float:
+def trending_score(r: dict) -> float:
+    """0..1. Full marks for being on GitHub Trending today; otherwise from new
+    forks: how many this week, and how fast the repo grew this month relative
+    to its size (so a big, steady project does not look like it is trending)."""
+    if r.get("trending_today"):
+        return 1.0
+    m = r.get("momentum") or {}
+    absolute = min(1.0, math.log10((m.get("forks_7d") or 0) + 1) / 2)  # 100 forks/week -> 1.0
+    growth = m.get("growth_30d") or 0.0
+    relative = min(1.0, growth / 0.10)  # forks up 10% in 30 days -> 1.0
+    return 0.5 * absolute + 0.5 * relative
+
+
+def beginner_score(help_issues: int) -> float:
+    """0 with no labelled issues, 0.5 with one, 1.0 from about 20."""
+    if help_issues <= 0:
+        return 0.0
+    return 0.5 + 0.5 * min(1.0, math.log10(help_issues) / 1.3)
+
+
+SCORE_WEIGHTS = {"activity": 20, "responsiveness": 20, "openness": 20,
+                 "beginner_issues": 15, "trending": 15, "popularity": 10}
+
+
+def score_parts(r: dict, min_stars: int) -> dict[str, float]:
     activity = min(1.0, math.log10(r["commits_30d"] + 1) / 2)  # 100 commits -> 1.0
     resp = r["response"]
     if resp["responded_ratio"] is None:
@@ -375,27 +529,43 @@ def score(r: dict, min_stars: int) -> float:
         responsive = resp["responded_ratio"] * min(1.0, 48 / max(48.0, median)) ** 0.5
     popularity = (0.7 * min(1.0, max(0.0, math.log10(max(r["stars"], 1) / max(min_stars, 1))) / 2)
                   + 0.3 * min(1.0, math.log10(r["forks"] + 1) / 4))
-    openness = (0.2 * r["contributing"]
-                + 0.35 * min(1.0, math.log10(r["help_issues_open"] + 1) / 1.5)
-                + 0.45 * min(1.0, r["outside_authors_90d"] / 8))
-    total = 0.25 * activity + 0.25 * responsive + 0.15 * popularity + 0.35 * openness
-    return round(100 * total, 1)
+    openness = (0.25 * r["contributing"] + 0.15 * r["code_of_conduct"]
+                + 0.6 * min(1.0, r["outside_authors_90d"] / 8))
+    return {"activity": activity, "responsiveness": responsive, "openness": openness,
+            "beginner_issues": beginner_score(r["help_issues_open"]), "trending": trending_score(r),
+            "popularity": popularity}
+
+
+def score(r: dict, min_stars: int) -> float:
+    """0..100, the weighted sum of score_parts() using SCORE_WEIGHTS."""
+    parts = score_parts(r, min_stars)
+    return round(sum(SCORE_WEIGHTS[k] * v for k, v in parts.items()), 1)
 
 
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
 
+def trend_label(r: dict) -> str:
+    t = r.get("trending_today")
+    if t:
+        return f"#{t['rank']}"
+    growth = (r.get("momentum") or {}).get("growth_30d")
+    return "-" if not growth else f"+{growth:.0%}"
+
+
 def print_table(shortlist: list[dict]) -> None:
-    print(f"{'#':>2}  {'score':>5}  {'repo':<40} {'lang':<11} {'stars':>7} {'c30d':>5} "
+    print(f"{'#':>2}  {'score':>5}  {'repo':<40} {'lang':<11} {'stars':>7} {'trend':>6} {'c30d':>5} "
           f"{'help':>5} {'ext':>4} {'resp':>5}  ai")
     for i, r in enumerate(shortlist, 1):
         resp = r["response"]["responded_ratio"]
         print(f"{i:>2}  {r['score']:>5}  {r['repo'][:40]:<40} {(r['language'] or '-')[:11]:<11} "
-              f"{r['stars']:>7} {r['commits_30d']:>5} {r['help_issues_open']:>5} "
+              f"{r['stars']:>7} {trend_label(r):>6} {r['commits_30d']:>5} {r['help_issues_open']:>5} "
               f"{r['outside_authors_90d']:>4} {('-' if resp is None else f'{resp:.0%}'):>5}  "
               f"{r['ai_policy']['verdict']}")
-    print("\ncolumns: c30d = commits in 30 days, help = open good-first-issue/help-wanted issues,\n"
+    print("\ncolumns: trend = #rank on GitHub Trending today, else how much the fork count\n"
+          "grew in the last 30 days (+5% = 5% more forks than a month ago),\n"
+          "c30d = commits in 30 days, help = open good-first-issue/help-wanted issues,\n"
           "ext = outside contributors merged in 90 days, resp = share of outside PRs/issues a\n"
           "maintainer answered within 14 days, ai = AI-policy scan (mentions = read it yourself)")
 
@@ -411,6 +581,7 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="print the full JSON instead of a table")
     ap.add_argument("--verbose", action="store_true", help="list every excluded repo and why")
     ap.add_argument("--no-save", action="store_true", help="do not start a new run")
+    ap.add_argument("--no-trending", action="store_true", help="do not read GitHub Trending this time")
     args = ap.parse_args()
 
     cfg = load_config()
@@ -425,22 +596,38 @@ def main() -> None:
     excluded_repos = {r.lower() for r in cfg["exclude_repos"]}
     excluded_owners = {o.lower() for o in cfg["exclude_owners"]} | {me}
 
+    languages = args.language or cfg["languages"]
+    trend: dict[str, dict] = {}
+    if cfg.get("include_trending", True) and not args.no_trending:
+        print("Reading GitHub Trending...", file=sys.stderr)
+        trend = trending.fetch_trending(languages)
+
     queries = build_queries(cfg, args)
     print(f"Searching GitHub ({len(queries)} queries)...", file=sys.stderr)
     raw = search_candidates(queries, pool * 2)
 
-    pre_excluded = {}
-    candidates = []
-    for it in raw:
-        fn = it["full_name"]
-        if fn.lower() in excluded_repos or it["owner"]["login"].lower() in excluded_owners:
-            pre_excluded[fn] = ["excluded by config or your own repo"]
-        elif fn.lower() in cooldown:
-            pre_excluded[fn] = [f"visited recently ({cooldown[fn.lower()][:10]})"]
+    def skip_reason(full_name: str) -> str | None:
+        if full_name.lower() in excluded_repos or full_name.split("/")[0].lower() in excluded_owners:
+            return "excluded by config or your own repo"
+        if full_name.lower() in cooldown:
+            return f"visited recently ({cooldown[full_name.lower()][:10]})"
+        return None
+
+    pre_excluded: dict[str, list[str]] = {}
+    trend_candidates, search_candidates_ = [], []
+    for fn in [t["repo"] for t in trend.values()] + [it["full_name"] for it in raw]:
+        if fn in pre_excluded or fn in trend_candidates or fn in search_candidates_:
+            continue
+        reason = skip_reason(fn)
+        if reason:
+            pre_excluded[fn] = [reason]
+        elif fn.lower() in trend:
+            trend_candidates.append(fn)
         else:
-            candidates.append(fn)
-    candidates = candidates[:pool]
-    print(f"Inspecting {len(candidates)} candidates...", file=sys.stderr)
+            search_candidates_.append(fn)
+    # Every Trending repo is inspected; search results fill the pool.
+    candidates = trend_candidates + search_candidates_[:pool]
+    print(f"Inspecting {len(candidates)} candidates ({len(trend_candidates)} from Trending)...", file=sys.stderr)
 
     enriched, errors = [], {}
     with ThreadPoolExecutor(max_workers=8) as pool_ex:
@@ -450,13 +637,26 @@ def main() -> None:
                 enriched.append(fut.result())
             except Exception as e:  # noqa: BLE001 - report and keep going
                 errors[fn] = str(e)[:200]
+    # Very large repos sometimes time out (HTTP 502) under parallel load; one
+    # more try each, one at a time, usually gets them.
+    for fn in list(errors):
+        try:
+            enriched.append(enrich(fn, cfg))
+            del errors[fn]
+        except Exception as e:  # noqa: BLE001
+            errors[fn] = str(e)[:200]
 
+    filters = {"languages": languages, "topics": args.topic or cfg["topics"], "size": args.size}
     kept, excluded = [], dict(pre_excluded)
     for r in enriched:
-        reasons = exclusion_reasons(r, cfg, args.min_stars)
+        t = trend.get(r["repo"].lower())
+        if t:
+            r["trending_today"] = {"rank": t["rank"], "stars_today": t["stars_today"], "pages": t["pages"]}
+        reasons = exclusion_reasons(r, cfg, args.min_stars, filters)
         if reasons:
             excluded[r["repo"]] = reasons
         else:
+            r["score_parts"] = {k: round(v, 2) for k, v in score_parts(r, args.min_stars).items()}
             r["score"] = score(r, args.min_stars)
             kept.append(r)
     kept.sort(key=lambda r: r["score"], reverse=True)
@@ -488,7 +688,8 @@ def main() -> None:
         for reason in reasons:
             key = re.sub(r"\(.*?\)|\d+", "N", reason).strip()
             summary[key] = summary.get(key, 0) + 1
-    print(f"\nFound {len(raw)} repos, inspected {len(candidates)}, excluded {len(excluded)}"
+    print(f"\nFound {len(raw)} repos by search and {len(trend)} on Trending, inspected {len(candidates)},"
+          f" excluded {len(excluded)}"
           f" (including {len(pre_excluded)} skipped before inspection). Most common reasons:")
     for reason, n in sorted(summary.items(), key=lambda kv: -kv[1])[:8]:
         print(f"  {n:>3}  {reason}")

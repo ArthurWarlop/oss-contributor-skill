@@ -18,9 +18,17 @@ shortlist_size: 10
 candidate_pool: 50
 # Minimum commits on the default branch in the last 30 days.
 min_commits_30d: 5
+# Also consider every repo on GitHub Trending today (overall and, when
+# languages are set, each language's page). Trending repos still go through
+# every check below, and being on Trending or gaining stars fast this week or
+# month raises a repo's score. Set to false to use search only.
+include_trending: true
+# Repos with open "good first issue" / "help wanted" issues rank higher, but
+# repos without them are still considered.
 
 # --- Ethics and policy ------------------------------------------------------
-require_code_of_conduct: true
+# A code of conduct raises a repo's score; true makes it a requirement.
+require_code_of_conduct: false
 require_contributing: true
 # Some projects accept AI-assisted work as long as it is disclosed. Every PR
 # this skill opens discloses AI use, so you may set this to true to include

@@ -11,7 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import ai_policy  # noqa: E402
 from check_duplicates import CLAIM_RE, NOT_READY_LABEL_RE  # noqa: E402
 from common import parse_simple_yaml  # noqa: E402
-from discover import HELP_LABEL_RE, exclusion_reasons, harmful_matches, score  # noqa: E402
+from discover import (  # noqa: E402
+    HELP_LABEL_RE, classify_license_text, exclusion_reasons, harmful_matches, score, growth_momentum,
+)
+from trending import language_slug, parse_trending  # noqa: E402
 
 
 class YamlTests(unittest.TestCase):
@@ -119,23 +122,46 @@ def sample_repo(**over):
         "commits_30d": 40, "help_issues_open": 12, "outside_prs_merged_90d": 9, "outside_authors_90d": 6,
         "response": {"samples": 10, "responded_ratio": 0.8, "median_response_hours": 20},
         "ai_policy": {"verdict": "none"}, "harmful_keywords": [],
+        "language": "Python", "topics": ["cli"], "size_kb": 5000,
+        "momentum": {"forks_7d": 2, "forks_30d": 6, "growth_30d": 0.02},
+        "trending_today": None,
     }
     r.update(over)
     return r
 
 
 class ScoringTests(unittest.TestCase):
-    cfg = {"require_code_of_conduct": True, "require_contributing": True, "min_commits_30d": 5}
+    cfg = {"require_contributing": True, "min_commits_30d": 5}
 
     def test_good_repo_passes(self):
         self.assertEqual(exclusion_reasons(sample_repo(), self.cfg, 500), [])
 
     def test_exclusions(self):
-        bad = sample_repo(osi_license=False, license="NOASSERTION", code_of_conduct=False,
+        bad = sample_repo(osi_license=False, license="NOASSERTION",
                           ai_policy={"verdict": "forbids"}, commits_30d=1,
                           response={"samples": 10, "responded_ratio": 0.1, "median_response_hours": 500})
         reasons = " | ".join(exclusion_reasons(bad, self.cfg, 500))
-        for part in ["license", "code of conduct", "AI policy", "commits", "rarely respond"]:
+        for part in ["license", "AI policy", "commits", "rarely respond"]:
+            self.assertIn(part, reasons)
+
+    def test_no_beginner_issues_or_coc_is_not_an_exclusion(self):
+        r = sample_repo(help_issues_open=0, code_of_conduct=False)
+        self.assertEqual(exclusion_reasons(r, self.cfg, 500), [])
+        self.assertIn("code of conduct",
+                      " ".join(exclusion_reasons(r, {**self.cfg, "require_code_of_conduct": True}, 500)))
+
+    def test_beginner_issues_and_trending_raise_score(self):
+        base = score(sample_repo(help_issues_open=0), 500)
+        self.assertGreater(score(sample_repo(help_issues_open=5), 500), base)
+        self.assertGreater(score(sample_repo(help_issues_open=0, trending_today={"rank": 3}), 500), base)
+        hot = {"forks_7d": 120, "forks_30d": 300, "growth_30d": 0.5}
+        self.assertGreater(score(sample_repo(help_issues_open=0, momentum=hot), 500), base)
+
+    def test_filters_apply_to_trending_repos(self):
+        r = sample_repo(language="Rust", topics=["web"], size_kb=500_000)
+        reasons = " | ".join(exclusion_reasons(
+            r, self.cfg, 500, {"languages": ["python"], "topics": ["cli"], "size": "small"}))
+        for part in ["language", "topics", "size"]:
             self.assertIn(part, reasons)
 
     def test_score_orders_sensibly(self):
@@ -143,7 +169,77 @@ class ScoringTests(unittest.TestCase):
         quiet = score(sample_repo(commits_30d=6, outside_authors_90d=1, help_issues_open=1,
                                   response={"samples": 10, "responded_ratio": 0.4, "median_response_hours": 300}), 500)
         self.assertGreater(good, quiet)
-        self.assertLessEqual(good, 100)
+        self.assertLessEqual(score(sample_repo(trending_today={"rank": 1}, help_issues_open=50,
+                                               outside_authors_90d=20, commits_30d=500), 500), 100)
+
+
+class LicenseTests(unittest.TestCase):
+    MIT_BODY = "Permission is hereby granted, free of charge, to any person obtaining a copy"
+
+    def test_plain_osi(self):
+        self.assertEqual(classify_license_text("MIT License\n\n" + self.MIT_BODY), ("MIT", True))
+
+    def test_mit_with_enterprise_folder(self):
+        text = ('Portions of this software are licensed as follows:\n- All content under any "ee/" directory '
+                'is licensed under the Enterprise license.\n- Everything else is under the "MIT Expat" '
+                "license.\n\n" + self.MIT_BODY)
+        self.assertTrue(classify_license_text(text)[1])
+
+    def test_choice_including_agpl(self):
+        text = ('Source code in this repository is covered by (i) a triple license under the "GNU Affero General '
+                'Public License v3.0 only", the "Server Side Public License, v 1", and the "Elastic License 2.0", '
+                'or (ii) an "Apache License 2.0" compatible license')
+        lic, osi = classify_license_text(text)
+        self.assertTrue(osi, lic)
+
+    def test_source_available_rejected(self):
+        self.assertFalse(classify_license_text("Elastic License 2.0 (ELv2)\n\n## Acceptance ...")[1])
+        self.assertFalse(classify_license_text("# PolyForm Noncommercial License 1.0.0\n...")[1])
+        self.assertFalse(classify_license_text(
+            '"Commons Clause" License Condition v1.0\n\nApache License, Version 2.0 ...')[1])
+        self.assertEqual(classify_license_text("All rights reserved."), (None, False))
+
+
+class TrendingTests(unittest.TestCase):
+    HTML = """
+    <article class="Box-row">
+      <h2 class="h3 lh-condensed"><a href="/acme/rocket" class="Link">acme / rocket</a></h2>
+      <span itemprop="programmingLanguage">Rust</span>
+      <span class="d-inline-block float-sm-right">1,234 stars today</span>
+    </article>
+    <article class="Box-row">
+      <h2 class="h3 lh-condensed"><a href="/foo/bar.js" class="Link">foo / bar.js</a></h2>
+      <span class="d-inline-block float-sm-right">56 stars today</span>
+    </article>"""
+
+    def test_parse(self):
+        repos = parse_trending(self.HTML)
+        self.assertEqual([r["repo"] for r in repos], ["acme/rocket", "foo/bar.js"])
+        self.assertEqual(repos[0]["stars_today"], 1234)
+        self.assertEqual(repos[0]["language"], "Rust")
+        self.assertIsNone(repos[1]["language"])
+        self.assertEqual(parse_trending("<html>layout changed</html>"), [])
+
+    def test_language_slug(self):
+        self.assertEqual(language_slug("C++"), "c++")
+        self.assertEqual(language_slug("C#"), "c%23")
+        self.assertEqual(language_slug("Jupyter Notebook"), "jupyter-notebook")
+
+    def test_momentum(self):
+        from datetime import timedelta
+        from common import iso, now_utc
+        now = now_utc()
+        # 100 forks in the last 2 days: the 7-day count is extrapolated.
+        burst = [iso(now - timedelta(hours=h * 0.48)) for h in range(100)]
+        m = growth_momentum(burst, 1000, iso(now - timedelta(days=700)))
+        self.assertTrue(m["estimated"])
+        self.assertGreater(m["forks_7d"], 300)
+        self.assertGreater(m["growth_30d"], 0.5)
+        # 30 forks spread over 60 days: exact counts, slower than usual.
+        slow = [iso(now - timedelta(days=d * 2)) for d in range(30)]
+        m = growth_momentum(slow, 30, iso(now - timedelta(days=60)))
+        self.assertFalse(m["estimated"])
+        self.assertEqual(m["forks_7d"], 4)
 
 
 if __name__ == "__main__":

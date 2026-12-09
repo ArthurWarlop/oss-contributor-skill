@@ -72,14 +72,23 @@ prepare, but submissions wait until tomorrow.
 python3 "$SKILL_DIR/scripts/discover.py" [--language python] [--topic cli] [--size small|medium|large]
 ```
 
-This searches GitHub and keeps only repos that pass every check: at least
-`min_stars` stars (default 500), commits in the last 30 days, maintainers who
-answer outside PRs and issues, a CONTRIBUTING file, open "good first issue" /
-"help wanted" issues, PRs from outside contributors merged in the last 90 days,
-an OSI-approved license, a code of conduct, no harmful-purpose keywords, no AI
-ban, and not visited within `revisit_cooldown_days`. It ranks them, saves the
-top 10 as the current run, and prints a table. It takes about a minute; add
-`--verbose` to see why each other repo was excluded.
+This gathers candidates from GitHub Trending (today's page, plus each
+configured language's page) and from GitHub search, then keeps only repos that
+pass every hard check: at least `min_stars` stars (default 500), commits in the
+last 30 days, maintainers who answer outside PRs and issues, a CONTRIBUTING
+file, PRs from outside contributors merged in the last 90 days, an
+OSI-approved license (read from the LICENSE file when GitHub cannot classify
+it), no harmful-purpose keywords, no AI ban, and not visited within
+`revisit_cooldown_days`.
+
+It then ranks them out of 100: activity 20, maintainer responsiveness 20,
+openness 20 (outside contributors, CONTRIBUTING, code of conduct), open "good
+first issue" / "help wanted" issues 15, trending 15 (on Trending today, or fast
+fork growth this month) and popularity 10. Beginner-friendly issues and a code
+of conduct raise the rank but are not required. It saves the top 10 as the
+current run and prints a table. It takes one to two minutes; add `--verbose`
+to see why each other repo was excluded, or `--no-trending` to skip Trending
+for one run.
 
 Show the user the table (repo, one-line description, score) and say you will
 work through them in order. Language, topic or size filters come from the
