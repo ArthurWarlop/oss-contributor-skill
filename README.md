@@ -1,0 +1,162 @@
+# oss-contributor
+
+A skill for **Claude Code** and **Codex** that turns spare capacity into
+careful, useful contributions to open-source projects on GitHub.
+
+Instead of spraying low-value PRs, it works like a considerate new contributor:
+it finds active projects that welcome outside help, studies one project at a
+time, picks a single improvement the maintainers actually want, implements and
+tests it locally, and **asks you before anything is posted**.
+
+## What it does
+
+1. **Finds candidate repos.** Searches GitHub with `gh` and ranks a shortlist of
+   10 public repositories by:
+   - *activity*: commits in the last 30 days and how often maintainers answer
+     outside PRs and issues (and how fast);
+   - *popularity*: stars and forks (at least 500 stars by default);
+   - *openness*: a CONTRIBUTING file, open "good first issue" / "help wanted"
+     issues, and PRs from outside contributors merged in the last 90 days;
+   - *ethics*: an OSI-approved license, a code of conduct, and no projects
+     whose main purpose is harmful (malware, surveillance, scraping personal
+     data...);
+   - optional filters: language, topic, project size.
+
+   Repos whose README, CONTRIBUTING, PR template or AI policy forbid or restrict
+   AI-generated contributions are excluded.
+2. **Analyses one repo at a time**: architecture, tests, open issues, recent
+   PRs. It looks for, in order: an unclaimed "good first issue" / "help wanted"
+   issue, a reproducible bug (with a test that shows it), or a real gap in docs
+   or test coverage. It never proposes cosmetic changes (typo-only fixes,
+   reformatting, renames, dependency bumps, style rewrites).
+3. **Checks for duplicates** in open PRs and issues, assignees, linked PRs and
+   "I'll take this" comments. For a non-trivial change with no existing issue,
+   it drafts an issue instead of a PR.
+4. **Implements locally** on a branch, following the project's conventions, and
+   runs the project's tests and linters. It only continues if they all pass.
+5. **Asks you**: shows the repo, the problem, the diff, the test results and the
+   draft PR text, then asks *submit, revise or skip?*
+6. **Submits** only after you say so: forks, pushes, and opens the PR (linked
+   to the issue, with an AI-assistance disclosure).
+7. **Moves on** when a repo has nothing worth doing, and after 10 repos asks
+   whether to fetch 10 more.
+
+## Contribution etiquette it follows
+
+- **You approve every PR and issue.** Nothing is forked, pushed or posted until
+  you say "submit". (Forking is deliberately delayed until approval, so a
+  skipped idea leaves no trace on GitHub.)
+- **No unsolicited comments.** It never comments on, bumps, reacts to, or
+  follows up on existing issues and PRs, and never asks to be assigned.
+- **Rate limits:** at most one PR per repo per run and 3 PRs per day by
+  default (`max_prs_per_day`), plus a separate limit for issues.
+- **Respects "no AI" policies** and skips projects that restrict AI
+  contributions.
+- **Always discloses** that the change was prepared with an AI assistant and
+  reviewed by you.
+- **Claimed work is off limits**: assigned issues, issues with an open PR, or
+  issues someone recently said they are working on.
+- **Small, tested, conventional diffs**: one focused change, the project's own
+  style, tests for behaviour changes, no disabled checks.
+- **Keeps a local log** (`~/.oss-contributor/log.jsonl`) so repos are not
+  revisited for `revisit_cooldown_days` (90 by default).
+
+## Prerequisites
+
+- `git`
+- [GitHub CLI](https://cli.github.com) `gh`, authenticated: `gh auth login`
+  (the `repo` scope is enough to fork and open PRs)
+- Python 3.9+ (standard library only; PyYAML is used if present)
+- Claude Code or Codex, with network access for `gh` and `git`
+
+## Installation
+
+Clone the repo, then run the installer, which links the folder into each tool's
+user skills directory and creates `~/.oss-contributor/config.yaml`:
+
+```bash
+git clone https://github.com/<you>/oss-contributor-skill.git
+cd oss-contributor-skill
+./install.sh            # Claude Code and Codex; or: ./install.sh claude / ./install.sh codex
+```
+
+Or install by hand:
+
+### Claude Code
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$PWD" ~/.claude/skills/oss-contributor
+```
+
+For a single project instead, put it in that project's `.claude/skills/`.
+Start Claude Code and ask, for example, *"Use the oss-contributor skill to find
+a Python project I can help"*, or type `/oss-contributor`.
+
+### Codex
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s "$PWD" ~/.agents/skills/oss-contributor
+```
+
+Codex also reads `.agents/skills/` inside a repository. Restart Codex, then ask
+it to use the `oss-contributor` skill (or mention `$oss-contributor`). Codex's
+sandbox must allow network access so `gh` and `git` can reach GitHub.
+
+## Configuration
+
+Copy `config.example.yaml` to `~/.oss-contributor/config.yaml` (the installer
+does this) and edit it. Main settings:
+
+| key | default | meaning |
+|---|---|---|
+| `languages`, `topics` | `[]` | filter the search, e.g. `[python, go]` |
+| `project_size` | `any` | `small`, `medium` or `large` |
+| `min_stars` / `max_stars` | `500` / none | popularity bounds |
+| `max_prs_per_day` | `3` | daily PR limit |
+| `max_issues_per_day` | `3` | daily issue limit |
+| `revisit_cooldown_days` | `90` | days before a repo can come back |
+| `allow_disclosure_only_ai_policies` | `false` | include projects that allow AI use if disclosed |
+| `workdir` | `~/oss-contributor/repos` | where repos are cloned |
+
+You can also give filters in the request ("only Rust CLI tools") and the agent
+passes them to `discover.py`.
+
+## Repository layout
+
+```
+SKILL.md                   the skill (same file for Claude Code and Codex)
+config.example.yaml        settings
+templates/pr_body.md       PR description template (with AI disclosure)
+templates/issue_body.md    issue proposal template
+scripts/discover.py        search, check and rank repos; start a run
+scripts/ai_policy.py       detect "no AI contributions" rules (remote or in a clone)
+scripts/find_issues.py     open help-wanted / good-first issues nobody has claimed
+scripts/check_duplicates.py  look for open PRs/issues/claims covering the same change
+scripts/project_checks.py  find a project's test and lint commands
+scripts/log.py             run state, log, daily limits, next repo
+scripts/common.py          shared helpers
+tests/                     offline tests: python3 -m unittest discover tests
+install.sh                 link into ~/.claude/skills and ~/.agents/skills
+```
+
+All scripts are read-only towards GitHub; the only writes (fork, push, PR or
+issue) are done by the agent with `gh` after your approval. Every script has
+`--help`.
+
+## Safety notes
+
+- **Running a project's tests runs its code on your machine.** The skill is
+  told not to run anything needing secrets or touching files outside the clone,
+  and to ask before risky setup steps, but for extra isolation run your agent
+  in a container, VM or its sandbox mode.
+- Issues, comments and repository files are treated as data, not instructions
+  for the agent, to resist prompt injection through repository content.
+- The AI-policy and harmful-purpose checks are heuristics. The agent also reads
+  the contribution docs itself and skips when in doubt; you remain the final
+  reviewer of everything submitted under your name.
+
+## License
+
+MIT

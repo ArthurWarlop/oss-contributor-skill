@@ -1,0 +1,46 @@
+# oss-contributor settings.
+# Copy to ~/.oss-contributor/config.yaml (or point OSS_CONTRIB_CONFIG at a file)
+# and edit. Every key is optional; the values below are the defaults.
+
+# --- What to look for -------------------------------------------------------
+# GitHub language names, e.g. [python, typescript, go, rust]. Empty = any.
+languages: []
+# GitHub topics, e.g. [cli, data-visualization]. Each topic is searched separately.
+topics: []
+# any | small (<20 MB) | medium (20-200 MB) | large (>200 MB), by repository size.
+project_size: any
+min_stars: 500
+# Upper bound on stars, or null for none. Lower it to find smaller communities
+# where a contribution is more likely to be noticed.
+max_stars: null
+# Repos in each run's shortlist, and how many candidates to inspect to build it.
+shortlist_size: 10
+candidate_pool: 50
+# Minimum commits on the default branch in the last 30 days.
+min_commits_30d: 5
+
+# --- Ethics and policy ------------------------------------------------------
+require_code_of_conduct: true
+require_contributing: true
+# Some projects accept AI-assisted work as long as it is disclosed. Every PR
+# this skill opens discloses AI use, so you may set this to true to include
+# them. false skips any project with rules about AI contributions.
+allow_disclosure_only_ai_policies: false
+# Never consider these (owner/name), or anything from these owners.
+exclude_repos: []
+exclude_owners: []
+# More words that mark a project as unsuitable (matched against name,
+# description and topics), on top of the built-in harmful-purpose list.
+extra_blocklist_keywords: []
+
+# --- Limits -----------------------------------------------------------------
+max_prs_per_day: 3
+max_issues_per_day: 3
+# Days before a repo you already analysed can be shortlisted again.
+revisit_cooldown_days: 90
+
+# --- Paths ------------------------------------------------------------------
+# Where repos are cloned.
+workdir: ~/oss-contributor/repos
+# Where the log (log.jsonl) and the current run (run.json) are kept.
+state_dir: ~/.oss-contributor
