@@ -33,6 +33,8 @@ DEFAULTS: dict[str, Any] = {
     "max_prs_per_day": 3,
     "max_issues_per_day": 3,
     "revisit_cooldown_days": 90,
+    "revisit_first": True,
+    "max_open_prs_per_repo": 1,
     "require_code_of_conduct": False,
     "require_contributing": True,
     "allow_disclosure_only_ai_policies": False,

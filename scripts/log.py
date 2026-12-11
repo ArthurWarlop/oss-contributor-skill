@@ -10,9 +10,21 @@ Commands:
   log.py next                       next shortlisted repo not yet finished in this run
   log.py can-submit --repo o/n --kind pr|issue
                                     exit 0 if allowed, 4 if a limit is reached
-  log.py recent [--days N]          repos touched in the last N days (default: cooldown)
+  log.py recent [--days N]          repos in the revisit cooldown (see below)
   log.py status                     today's submissions and the current run's progress
   log.py history [--repo o/n] [--limit N]
+  log.py contributions              repos you have opened PRs or issues in, with links
+  log.py note --repo o/n --text "..."
+                                    append to the repo's notes file (setup, what was
+                                    done, ideas for next time)
+  log.py notes --repo o/n           print the repo's notes
+
+Notes live in <state_dir>/notes/<owner>__<name>.md, one file per repo, so a
+later visit can pick up where the last one stopped.
+
+Cooldown: a repo analysed without a contribution (skipped or declined) is not
+shortlisted again for revisit_cooldown_days. A repo you have contributed to is
+never in cooldown: revisit.py checks it at the start of every discovery.
 
 Events:
   started       analysis of a repo began
@@ -38,6 +50,7 @@ from common import die, iso, load_config, now_utc, parse_iso, print_json, state_
 
 EVENTS = ["started", "finding", "skipped", "drafted", "revised", "declined", "pr_opened", "issue_opened"]
 TERMINAL = {"skipped", "declined", "pr_opened", "issue_opened"}
+CONTRIBUTED = {"pr_opened", "issue_opened"}
 
 
 def log_path(cfg=None) -> Path:
@@ -91,13 +104,36 @@ def append_event(repo: str, event: str, summary: str = "", url: str | None = Non
 
 
 def recent_repos(days: int, cfg=None) -> dict[str, str]:
-    """repo -> last event timestamp, for repos touched within `days`."""
+    """repo -> last event timestamp, for repos in cooldown: touched within
+    `days` and never contributed to (those are handled by revisit.py)."""
     cutoff = now_utc() - timedelta(days=days)
+    events = read_events(cfg)
+    contributed = {e["repo"] for e in events if e["event"] in CONTRIBUTED}
     seen: dict[str, str] = {}
-    for e in read_events(cfg):
-        if parse_iso(e["ts"]) >= cutoff:
+    for e in events:
+        if e["repo"] not in contributed and parse_iso(e["ts"]) >= cutoff:
             seen[e["repo"]] = e["ts"]
     return seen
+
+
+def contributions(cfg=None) -> dict[str, list[dict]]:
+    """repo -> its pr_opened / issue_opened events, oldest first."""
+    out: dict[str, list[dict]] = {}
+    for e in read_events(cfg):
+        if e["event"] in CONTRIBUTED:
+            out.setdefault(e["repo"], []).append(e)
+    return out
+
+
+def notes_path(repo: str, cfg=None) -> Path:
+    d = state_dir(cfg) / "notes"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / (repo.lower().replace("/", "__") + ".md")
+
+
+def read_notes(repo: str, cfg=None) -> str:
+    p = notes_path(repo, cfg)
+    return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
 def _is_today(ts: str) -> bool:
@@ -189,6 +225,24 @@ def cmd_status(args, cfg):
     print_json(out)
 
 
+def cmd_contributions(args, cfg):
+    print_json({repo: [{k: e.get(k) for k in ("ts", "event", "url", "summary")} for e in evs]
+                for repo, evs in contributions(cfg).items()})
+
+
+def cmd_note(args, cfg):
+    p = notes_path(args.repo, cfg)
+    header = "" if p.exists() else f"# {args.repo.lower()}\n"
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(f"{header}\n## {now_utc():%Y-%m-%d %H:%M} UTC\n\n{args.text.strip()}\n")
+    print_json({"repo": args.repo.lower(), "notes": str(p)})
+
+
+def cmd_notes(args, cfg):
+    text = read_notes(args.repo, cfg)
+    print(text if text else f"No notes yet for {args.repo}.")
+
+
 def cmd_history(args, cfg):
     events = read_events(cfg)
     if args.repo:
@@ -214,10 +268,17 @@ def main() -> None:
     h = sub.add_parser("history")
     h.add_argument("--repo")
     h.add_argument("--limit", type=int, default=50)
+    sub.add_parser("contributions")
+    n = sub.add_parser("note")
+    n.add_argument("--repo", required=True)
+    n.add_argument("--text", required=True)
+    ns = sub.add_parser("notes")
+    ns.add_argument("--repo", required=True)
     args = ap.parse_args()
     cfg = load_config()
     {"add": cmd_add, "next": cmd_next, "can-submit": cmd_can_submit, "recent": cmd_recent,
-     "status": cmd_status, "history": cmd_history}[args.cmd](args, cfg)
+     "status": cmd_status, "history": cmd_history, "contributions": cmd_contributions,
+     "note": cmd_note, "notes": cmd_notes}[args.cmd](args, cfg)
 
 
 if __name__ == "__main__":

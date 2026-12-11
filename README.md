@@ -49,6 +49,13 @@ tests it locally, and **asks you before anything is posted**.
    to the issue, with an AI-assistance disclosure).
 7. **Moves on** when a repo has nothing worth doing, and after 10 repos asks
    whether to fetch 10 more.
+8. **Comes back to repos you've contributed to.** Every discovery first checks
+   the repos where you already opened a PR or issue: what happened to that
+   work, whether the repo still passes the checks, and which help-wanted
+   issues are unclaimed now. Those still worth working on go to the top of the
+   shortlist (marked `↻`), so you build a track record in the same projects.
+   It waits while your previous PR there is still open, and stops revisiting a
+   repo that closed your last PR without merging it.
 
 ## Contribution etiquette it follows
 
@@ -72,8 +79,11 @@ tests it locally, and **asks you before anything is posted**.
   issues someone recently said they are working on.
 - **Small, tested, conventional diffs**: one focused change, the project's own
   style, tests for behaviour changes, no disabled checks.
-- **Keeps a local log** (`~/.oss-contributor/log.jsonl`) so repos are not
-  revisited for `revisit_cooldown_days` (90 by default).
+- **Keeps a local log** (`~/.oss-contributor/log.jsonl`) of every repo
+  analysed and every PR or issue opened, plus a notes file per repo
+  (`~/.oss-contributor/notes/`): setup and test commands, what was done, and
+  ideas for next time. Repos skipped without a contribution are not
+  shortlisted again for `revisit_cooldown_days` (90 by default).
 
 ## Prerequisites
 
@@ -135,7 +145,9 @@ does this) and edit it. Main settings:
 | `require_code_of_conduct` | `false` | `true` drops repos without a code of conduct |
 | `max_prs_per_day` | `3` | daily PR limit |
 | `max_issues_per_day` | `3` | daily issue limit |
-| `revisit_cooldown_days` | `90` | days before a repo can come back |
+| `revisit_cooldown_days` | `90` | days before a repo skipped without a contribution can come back |
+| `revisit_first` | `true` | check repos you contributed to before new ones |
+| `max_open_prs_per_repo` | `1` | no new work in a repo while you have this many open PRs there |
 | `allow_disclosure_only_ai_policies` | `false` | include projects that allow AI use if disclosed |
 | `workdir` | `~/oss-contributor/repos` | where repos are cloned |
 
@@ -156,7 +168,8 @@ scripts/ai_policy.py       detect "no AI contributions" rules (remote or in a cl
 scripts/find_issues.py     open help-wanted / good-first issues nobody has claimed
 scripts/check_duplicates.py  look for open PRs/issues/claims covering the same change
 scripts/project_checks.py  find a project's test and lint commands
-scripts/log.py             run state, log, daily limits, next repo
+scripts/log.py             run state, log, per-repo notes, daily limits, next repo
+scripts/revisit.py         status of past contributions; which repos to revisit
 scripts/common.py          shared helpers
 tests/                     offline tests: python3 -m unittest discover tests
 install.sh                 link into ~/.claude/skills and ~/.agents/skills

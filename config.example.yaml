@@ -44,8 +44,15 @@ extra_blocklist_keywords: []
 # --- Limits -----------------------------------------------------------------
 max_prs_per_day: 3
 max_issues_per_day: 3
-# Days before a repo you already analysed can be shortlisted again.
+# Days before a repo analysed without a contribution (skipped or declined)
+# can be shortlisted again.
 revisit_cooldown_days: 90
+# Check repos you already opened a PR or issue in before looking for new ones,
+# and put those still worth working on at the top of each shortlist.
+revisit_first: true
+# Do not start new work in a repo while you have this many open PRs there
+# (0 = no limit). Lets maintainers review one change before the next arrives.
+max_open_prs_per_repo: 1
 
 # --- Paths ------------------------------------------------------------------
 # Where repos are cloned.

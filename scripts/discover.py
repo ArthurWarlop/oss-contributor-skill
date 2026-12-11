@@ -23,7 +23,10 @@ that gained min_stars within 30 days. Each candidate is then checked for:
                     GitHub cannot classify it), no harmful purpose
   - AI policy       repos whose docs forbid or restrict AI contributions are
                     dropped (see ai_policy.py)
-Repos touched within revisit_cooldown_days (see log.py) are skipped.
+Repos you have already opened a PR or issue in are checked first (see
+revisit.py): those still worth working on go to the top of the shortlist, marked
+"revisit". Repos analysed without a contribution are skipped for
+revisit_cooldown_days (see log.py).
 
 Unless --no-save is given, the shortlist becomes the current run in
 <state_dir>/run.json, which `log.py next` walks through.
@@ -45,6 +48,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_policy  # noqa: E402
 import log as runlog  # noqa: E402
+import revisit  # noqa: E402
 import trending  # noqa: E402
 from common import (  # noqa: E402
     GhError, gh_json, graphql, iso, load_config, now_utc, parse_iso, print_json,
@@ -559,11 +563,13 @@ def print_table(shortlist: list[dict]) -> None:
           f"{'help':>5} {'ext':>4} {'resp':>5}  ai")
     for i, r in enumerate(shortlist, 1):
         resp = r["response"]["responded_ratio"]
-        print(f"{i:>2}  {r['score']:>5}  {r['repo'][:40]:<40} {(r['language'] or '-')[:11]:<11} "
+        name = ("↻ " if r.get("revisit") else "") + r["repo"]
+        print(f"{i:>2}  {r['score']:>5}  {name[:40]:<40} {(r['language'] or '-')[:11]:<11} "
               f"{r['stars']:>7} {trend_label(r):>6} {r['commits_30d']:>5} {r['help_issues_open']:>5} "
               f"{r['outside_authors_90d']:>4} {('-' if resp is None else f'{resp:.0%}'):>5}  "
               f"{r['ai_policy']['verdict']}")
-    print("\ncolumns: trend = #rank on GitHub Trending today, else how much the fork count\n"
+    print("\n↻ = a repo you have contributed to before, checked first (see revisit.py)")
+    print("columns: trend = #rank on GitHub Trending today, else how much the fork count\n"
           "grew in the last 30 days (+5% = 5% more forks than a month ago),\n"
           "c30d = commits in 30 days, help = open good-first-issue/help-wanted issues,\n"
           "ext = outside contributors merged in 90 days, resp = share of outside PRs/issues a\n"
@@ -606,7 +612,17 @@ def main() -> None:
     print(f"Searching GitHub ({len(queries)} queries)...", file=sys.stderr)
     raw = search_candidates(queries, pool * 2)
 
+    # Repos you already contributed to are checked first (revisit.py); they
+    # never come back through search as if they were new.
+    revisits: list[dict] = []
+    if cfg.get("revisit_first", True) and runlog.contributions(cfg):
+        print("Checking repos you have contributed to...", file=sys.stderr)
+        revisits = revisit.revisit_candidates(cfg, me)
+    contributed = {r["repo"].lower() for r in revisits}
+
     def skip_reason(full_name: str) -> str | None:
+        if full_name.lower() in contributed:
+            return "already contributed: see the revisit list"
         if full_name.lower() in excluded_repos or full_name.split("/")[0].lower() in excluded_owners:
             return "excluded by config or your own repo"
         if full_name.lower() in cooldown:
@@ -660,7 +676,21 @@ def main() -> None:
             r["score"] = score(r, args.min_stars)
             kept.append(r)
     kept.sort(key=lambda r: r["score"], reverse=True)
-    shortlist = kept[:count]
+
+    first = []
+    for v in revisits:
+        r = v["enriched"]
+        if v["verdict"] != "ready" or not r:
+            continue
+        reasons = exclusion_reasons(r, cfg, args.min_stars, filters)
+        if reasons:  # e.g. outside the language filter of this run
+            continue
+        r["score_parts"] = {k: round(val, 2) for k, val in score_parts(r, args.min_stars).items()}
+        r["score"] = score(r, args.min_stars)
+        r["revisit"] = {k: v[k] for k in ("why", "merged", "past", "open_prs_now", "available_issues",
+                                          "available_total", "clone", "has_notes")}
+        first.append(r)
+    shortlist = (first + kept)[:count]
 
     if not args.no_save and shortlist:
         run = {
@@ -678,6 +708,12 @@ def main() -> None:
                     "errors": errors})
         return
 
+    held = [v for v in revisits if v["verdict"] != "ready"]
+    if held and not args.json:
+        print("Repos you contributed to that are not in this shortlist:")
+        for v in held:
+            print(f"  {v['verdict']:<5} {v['repo']}: {v['why']}")
+        print()
     if not shortlist:
         print("No repository passed every check. Try other languages/topics, a lower min_stars, "
               "or a larger --pool.")

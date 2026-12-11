@@ -32,7 +32,9 @@ a success, and a run that finds nothing worth doing is a fine outcome too.
    approved PR or issue, opened by the user's account.
 3. **Limits:** at most one submission per repo per run, and at most
    `max_prs_per_day` PRs (default 3) and `max_issues_per_day` issues (default 3)
-   per day. Check with `log.py can-submit` before submitting.
+   per day. Check with `log.py can-submit` before submitting. Coming back to a
+   repo in a later run is encouraged, but never while the user already has
+   `max_open_prs_per_repo` (default 1) open PRs there.
 4. **Respect AI policies.** Skip any repo whose CONTRIBUTING, README, PR
    template, AGENTS/AI policy or similar file forbids or restricts AI-generated
    contributions. `ai_policy.py` is only a first pass: read the contribution
@@ -87,8 +89,8 @@ pass every hard check: at least `min_stars` stars (default 500), commits in the
 last 30 days, maintainers who answer outside PRs and issues, a CONTRIBUTING
 file, PRs from outside contributors merged in the last 90 days, an
 OSI-approved license (read from the LICENSE file when GitHub cannot classify
-it), no harmful-purpose keywords, no AI ban, and not visited within
-`revisit_cooldown_days`.
+it), no harmful-purpose keywords, no AI ban, and not analysed without a
+contribution within `revisit_cooldown_days`.
 
 It then ranks them out of 100: activity 20, maintainer responsiveness 20,
 openness 20 (outside contributors, CONTRIBUTING, code of conduct), open "good
@@ -99,8 +101,20 @@ current run and prints a table. It takes one to two minutes; add `--verbose`
 to see why each other repo was excluded, or `--no-trending` to skip Trending
 for one run.
 
-Show the user the table (repo, one-line description, score) and say you will
-work through them in order. Language, topic or size filters come from the
+Repos the user has already contributed to come first. Before searching,
+`discover.py` runs `revisit.py`, which checks every repo with a `pr_opened` or
+`issue_opened` log entry: the state of the earlier PRs and issues, the user's
+open PRs there now, whether the repo still passes the checks above (its rules
+may have changed), and which help-wanted issues are unclaimed now. Repos still
+worth working on go to the top of the shortlist, marked `↻`. Repos held back
+are listed under the table: **wait** (the user's earlier PR is still open
+there) or **stop** (their last PR was closed without being merged, or the
+repo no longer passes the checks). Run `revisit.py` on its own to see this
+without starting a run.
+
+Show the user the table (repo, one-line description, score), say which repos
+are revisits and what was done there before, and say you will work through
+them in order. Language, topic or size filters come from the
 user's request or the config. Before step 2 on each repo, glance at its
 description: if its main purpose looks harmful (malware, surveillance, scraping
 personal data, evading bans or detection...), skip it with a `skipped` log entry
@@ -124,6 +138,22 @@ git clone --filter=blob:none https://github.com/OWNER/NAME ~/oss-contributor/rep
 python3 "$SKILL_DIR/scripts/attribution.py" setup --path <clone>   # commits credited to the user only
 python3 "$SKILL_DIR/scripts/ai_policy.py" --path <clone>   # exit 3 = forbids/restricts -> skip
 ```
+
+**Revisits (`↻`).** The clone is usually still there: fetch and start from a
+fresh `origin/HEAD`, as above, and drop any old local branch that was already
+merged. Before choosing anything, read what was done last time:
+
+```bash
+python3 "$SKILL_DIR/scripts/log.py" notes --repo OWNER/NAME     # setup, what was done, ideas left
+python3 "$SKILL_DIR/scripts/log.py" history --repo OWNER/NAME   # every logged event
+```
+
+Use the notes to skip what you already know (setup and test commands), and
+treat their "ideas for next time" as candidates, but re-check each one: it may
+have been fixed or claimed since. Never redo, extend or "follow up on" your own
+open or closed PR. A new contribution must stand on its own. The revisit entry
+in the shortlist (`log.py next` shows it) lists the unclaimed issues available
+now; read the contribution docs again, since they may have changed.
 
 Read `CONTRIBUTING*`, the PR template, and any AI policy files. If any of them
 forbids or restricts AI-assisted contributions, or requires something you cannot
@@ -267,6 +297,10 @@ For an approved issue: `can-submit --kind issue`, check the body with
 user asks. After submitting, do not comment further, request reviews, or ping
 anyone; replies from maintainers are for the user to handle.
 
+Use a `--summary` that says what changed, not just the title (for example:
+"Fix off-by-one in date parser; regression test in tests/test_dates.py"), then
+write the repo's notes as described in step 7.
+
 ### 7. Move on
 
 When a repo yields nothing worth doing, explain briefly why (for example: "all
@@ -276,6 +310,23 @@ open bugs need design decisions"), log it, and continue with `log.py next`:
 ```bash
 python3 "$SKILL_DIR/scripts/log.py" add --repo OWNER/NAME --event skipped --summary "<reason>"
 ```
+
+**Before leaving any repo**, whether you submitted, skipped or the user
+declined, write down what a later visit needs to know:
+
+```bash
+python3 "$SKILL_DIR/scripts/log.py" note --repo OWNER/NAME --text "<notes>"
+```
+
+Keep the notes short and factual:
+- **Setup and checks:** the commands that worked to install, test and lint,
+  and anything that tripped you up.
+- **What was done:** the PR or issue link and what it changed, or why you
+  skipped.
+- **Ideas for next time:** other improvements you noticed but did not pursue
+  (one submission per run), each with the file or issue it concerns.
+- **Etiquette:** anything learned about how maintainers like contributions
+  (changelog, commit style, CLA, slow reviews).
 
 After every repo of the run is finished (`log.py next` exits 5), summarise the
 run (repos analysed, PRs and issues opened with links, reasons for skips) and

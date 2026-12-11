@@ -56,21 +56,13 @@ query($owner: String!, $name: String!, $labels: [String!]) {
 """
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--limit", type=int, default=15)
-    ap.add_argument("--claim-days", type=int, default=30)
-    ap.add_argument("--all", action="store_true")
-    args = ap.parse_args()
-    require_gh()
-    owner, name = split_repo(args.repo)
-
+def scan_issues(repo: str, claim_days: int = 30) -> dict:
+    """Labels, available and unavailable help issues for owner/name."""
+    owner, name = split_repo(repo)
     labels = [l["name"] for l in graphql(LABELS_QUERY, owner=owner, name=name)["repository"]["labels"]["nodes"]
               if HELP_LABEL_RE.search(l["name"]) and l["issues"]["totalCount"]]
     if not labels:
-        print_json({"repo": args.repo, "labels": [], "available": [], "unavailable": []})
-        return
+        return {"repo": repo, "labels": [], "available": [], "unavailable": []}
 
     issues: dict[int, dict] = {}
     # The labels filter is an OR within one query; query each label so a big label doesn't hide others.
@@ -80,7 +72,7 @@ def main() -> None:
             issues[n["number"]] = n
 
     now = now_utc()
-    cutoff = now - timedelta(days=args.claim_days)
+    cutoff = now - timedelta(days=claim_days)
     available, unavailable = [], []
     for it in issues.values():
         reasons = []
@@ -122,10 +114,22 @@ def main() -> None:
                                   - min(2, entry["comments"] / 10) - (1 if age_days > 730 else 0), 2)
             available.append(entry)
     available.sort(key=lambda e: e["rank"], reverse=True)
-    out = {"repo": args.repo, "labels": labels, "available": available[:args.limit],
-           "available_total": len(available), "unavailable_total": len(unavailable)}
+    return {"repo": repo, "labels": labels, "available": available, "unavailable": unavailable}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--limit", type=int, default=15)
+    ap.add_argument("--claim-days", type=int, default=30)
+    ap.add_argument("--all", action="store_true")
+    args = ap.parse_args()
+    require_gh()
+    res = scan_issues(args.repo, args.claim_days)
+    out = {"repo": args.repo, "labels": res["labels"], "available": res["available"][:args.limit],
+           "available_total": len(res["available"]), "unavailable_total": len(res["unavailable"])}
     if args.all:
-        out["unavailable"] = unavailable
+        out["unavailable"] = res["unavailable"]
     print_json(out)
 
 

@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import ai_policy  # noqa: E402
 import attribution  # noqa: E402
+import log as runlog  # noqa: E402
+import revisit  # noqa: E402
 from check_duplicates import CLAIM_RE, NOT_READY_LABEL_RE  # noqa: E402
 from common import parse_simple_yaml  # noqa: E402
 from discover import (  # noqa: E402
@@ -288,6 +290,43 @@ class AttributionTests(unittest.TestCase):
         self.assertEqual(attribution.body_problems(disclosure), [])
         self.assertTrue(attribution.body_problems(disclosure + "\n\n🤖 Generated with [Claude Code](https://x)"))
         self.assertTrue(attribution.body_problems(disclosure + "\n\nCo-authored-by: Codex <x@openai.com>"))
+
+
+class RevisitTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = {"state_dir": self.tmp.name}
+        os.environ["OSS_CONTRIB_STATE_DIR"] = self.tmp.name
+
+    def tearDown(self):
+        os.environ.pop("OSS_CONTRIB_STATE_DIR", None)
+        self.tmp.cleanup()
+
+    def test_contributed_repos_skip_cooldown(self):
+        runlog.append_event("a/skipped", "skipped", "nothing to do", cfg=self.cfg)
+        runlog.append_event("b/contrib", "started", cfg=self.cfg)
+        runlog.append_event("b/contrib", "pr_opened", "fix", "https://github.com/b/contrib/pull/1", cfg=self.cfg)
+        recent = runlog.recent_repos(90, self.cfg)
+        self.assertIn("a/skipped", recent)
+        self.assertNotIn("b/contrib", recent)
+        self.assertEqual(list(runlog.contributions(self.cfg)), ["b/contrib"])
+
+    def test_notes(self):
+        self.assertEqual(runlog.read_notes("o/n", self.cfg), "")
+        p = runlog.notes_path("O/N", self.cfg)
+        p.write_text("# o/n\n\nsetup: make test\n")
+        self.assertIn("make test", runlog.read_notes("o/n", self.cfg))
+        self.assertTrue(str(p).endswith("o__n.md"))
+
+    def test_decide(self):
+        merged = {"state": "merged", "url": "u1"}
+        closed = {"state": "closed", "url": "u2"}
+        self.assertEqual(revisit.decide([], [merged], 0, 1, 3)[0], "ready")
+        self.assertEqual(revisit.decide([], [merged], 1, 1, 3)[0], "wait")
+        self.assertEqual(revisit.decide([], [merged], 1, 0, 3)[0], "ready")  # 0 = no limit
+        self.assertEqual(revisit.decide([], [merged, closed], 0, 1, 3)[0], "stop")
+        self.assertEqual(revisit.decide(["AI policy forbids AI contributions"], [merged], 0, 1, 3)[0], "stop")
+        self.assertEqual(revisit.decide([], [], 0, 1, 0)[0], "ready")  # only an issue was opened
 
 
 if __name__ == "__main__":
