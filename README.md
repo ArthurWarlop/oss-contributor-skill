@@ -63,6 +63,11 @@ tests it locally, and **asks you before anything is posted**.
   contributions.
 - **Always discloses** that the change was prepared with an AI assistant and
   reviewed by you.
+- **You are the only contributor.** Commits are authored by your GitHub
+  account (through its private noreply address), with no `Co-authored-by`
+  lines or "Generated with ..." footers, so GitHub never lists Claude or Codex
+  as a contributor. `scripts/attribution.py check` blocks the push otherwise.
+  The disclosure paragraph mentions the AI tool, but that does not credit it.
 - **Claimed work is off limits**: assigned issues, issues with an open PR, or
   issues someone recently said they are working on.
 - **Small, tested, conventional diffs**: one focused change, the project's own
@@ -77,6 +82,9 @@ tests it locally, and **asks you before anything is posted**.
   (the `repo` scope is enough to fork and open PRs)
 - Python 3.9+ (standard library only; PyYAML is used if present)
 - Claude Code or Codex, with network access for `gh` and `git`
+- Recommended for Claude Code: turn off its own commit and PR attribution in
+  `~/.claude/settings.json`, so it is off everywhere, not just in this skill:
+  `"attribution": {"commit": "", "pr": "", "sessionUrl": false}`
 
 ## Installation
 
@@ -142,6 +150,7 @@ config.example.yaml        settings
 templates/pr_body.md       PR description template (with AI disclosure)
 templates/issue_body.md    issue proposal template
 scripts/discover.py        search, check and rank repos; start a run
+scripts/attribution.py     set your git identity in a clone; block AI co-author credits
 scripts/trending.py        read GitHub Trending (today, overall and per language)
 scripts/ai_policy.py       detect "no AI contributions" rules (remote or in a clone)
 scripts/find_issues.py     open help-wanted / good-first issues nobody has claimed

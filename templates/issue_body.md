@@ -1,6 +1,7 @@
 <!--
 Use the project's issue template (`.github/ISSUE_TEMPLATE/`) instead if it
 has one, and keep the "AI assistance" paragraph. Propose; do not demand.
+No Co-authored-by lines or "Generated with ..." footer.
 -->
 ## Summary
 

@@ -1,7 +1,8 @@
 <!--
 Use the project's own PR template instead if it has one, and keep the
 "AI assistance" paragraph. Delete these comments and any section that does not
-apply. Keep it short and concrete.
+apply. Keep it short and concrete. Do not add Co-authored-by lines or a
+"Generated with ..." footer: the user is the only contributor.
 -->
 Fixes #<issue-number>
 <!-- or: "Related to #N", or remove the line if there is no issue -->

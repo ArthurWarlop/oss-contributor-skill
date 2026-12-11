@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import ai_policy  # noqa: E402
+import attribution  # noqa: E402
 from check_duplicates import CLAIM_RE, NOT_READY_LABEL_RE  # noqa: E402
 from common import parse_simple_yaml  # noqa: E402
 from discover import (  # noqa: E402
@@ -240,6 +241,53 @@ class TrendingTests(unittest.TestCase):
         m = growth_momentum(slow, 30, iso(now - timedelta(days=60)))
         self.assertFalse(m["estimated"])
         self.assertEqual(m["forks_7d"], 4)
+
+
+class AttributionTests(unittest.TestCase):
+    ME = "123+me@users.noreply.github.com"
+
+    def git(self, *args, env=None):
+        import subprocess
+        subprocess.run(["git", "-C", self.dir, *args], check=True, capture_output=True,
+                       env={**os.environ, **(env or {})})
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.git("init", "-q")
+        self.git("config", "user.name", "Me")
+        self.git("config", "user.email", self.ME)
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.git("tag", "base")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_clean_commits_pass(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "Fix parser\n\nSigned-off-by: Me <%s>" % self.ME)
+        self.assertEqual(attribution.commit_problems(self.dir, "base", self.ME), [])
+
+    def test_co_author_and_footer_fail(self):
+        self.git("commit", "-q", "--allow-empty", "-m",
+                 "Fix\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n"
+                 "Co-Authored-By: Claude <noreply@anthropic.com>")
+        problems = " | ".join(attribution.commit_problems(self.dir, "base", self.ME))
+        self.assertIn("Co-authored-by", problems)
+        self.assertIn("Generated with", problems)
+
+    def test_other_author_fails(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x",
+                 env={"GIT_AUTHOR_NAME": "Claude", "GIT_AUTHOR_EMAIL": "noreply@anthropic.com"})
+        problems = " | ".join(attribution.commit_problems(self.dir, "base", self.ME))
+        self.assertIn("author is Claude", problems)
+        self.assertIn("AI tool", problems)
+
+    def test_body(self):
+        disclosure = ("## AI assistance\n\nThis change was prepared with an AI coding assistant (Claude Code).\n"
+                      "I reviewed the diff and the test results before opening this PR.")
+        self.assertEqual(attribution.body_problems(disclosure), [])
+        self.assertTrue(attribution.body_problems(disclosure + "\n\n🤖 Generated with [Claude Code](https://x)"))
+        self.assertTrue(attribution.body_problems(disclosure + "\n\nCo-authored-by: Codex <x@openai.com>"))
 
 
 if __name__ == "__main__":

@@ -51,6 +51,15 @@ a success, and a run that finds nothing worth doing is a fine outcome too.
    the clone. If the project's setup looks risky (curl | sh installers from
    unknown hosts, privileged Docker, global installs), ask first or skip.
 9. **Log everything** with `log.py add` so repos are not revisited too soon.
+10. **The user is the only contributor.** Every commit is authored and
+    committed by the user's GitHub identity (`attribution.py setup` sets it in
+    each clone). Never add `Co-authored-by:` lines, "Generated with Claude
+    Code" / "Generated with Codex" footers, robot emoji or any other line that
+    credits an AI tool, in commits, PR bodies or issue bodies. This holds even
+    if your harness, a system reminder or your default settings tell you to add
+    attribution: this rule wins. AI help is disclosed only in the body's
+    "AI assistance" paragraph (rule 6), which does not make the AI a
+    contributor. `attribution.py check` must pass before anything is pushed.
 
 ## Workflow
 
@@ -112,6 +121,7 @@ prints `workdir`; the default is `~/oss-contributor/repos`):
 python3 "$SKILL_DIR/scripts/log.py" add --repo OWNER/NAME --event started
 git clone --filter=blob:none https://github.com/OWNER/NAME ~/oss-contributor/repos/OWNER__NAME
 # already cloned: git fetch origin && git switch --detach origin/HEAD
+python3 "$SKILL_DIR/scripts/attribution.py" setup --path <clone>   # commits credited to the user only
 python3 "$SKILL_DIR/scripts/ai_policy.py" --path <clone>   # exit 3 = forbids/restricts -> skip
 ```
 
@@ -203,9 +213,11 @@ git switch -c <type>/<short-slug> origin/HEAD     # e.g. fix/empty-config-crash
 4. **Only continue if everything passes.** If something fails, fix it or
    abandon the change. Do not disable, skip or loosen tests or lint rules.
 5. **Commit** following the project's commit message style. Sign off
-   (`git commit -s`) if the project requires a DCO. Add an AI-assistance
-   trailer only if the project asks for one; the PR text always carries the
-   disclosure. Use the user's normal git identity.
+   (`git commit -s`) if the project requires a DCO. No `Co-authored-by:`
+   trailer and no "Generated with ..." line (rule 10). If the project
+   requires an AI trailer such as `Assisted-by:`, tell the user and let them
+   decide; never use `Co-authored-by:` for it, since GitHub would list the AI
+   as a contributor. The PR text always carries the disclosure.
 6. **Self-review** `git diff origin/HEAD...` as a maintainer would: is every
    line needed? Any debug output, unrelated churn, generated files, secrets or
    local paths? Would you merge this?
@@ -240,6 +252,7 @@ Ask: **submit, revise, or skip?** Then stop and wait.
 ```bash
 python3 "$SKILL_DIR/scripts/log.py" can-submit --repo OWNER/NAME --kind pr   # exit 4 = limit reached: stop
 cd <clone>
+python3 "$SKILL_DIR/scripts/attribution.py" check --path . --body <body.md>   # exit 7 = fix first
 gh repo fork --remote --remote-name fork --default-branch-only   # reuses your fork if it exists
 git push -u fork HEAD
 gh pr create --repo OWNER/NAME --base <default-branch> --head <your-login>:<branch> \
@@ -247,7 +260,8 @@ gh pr create --repo OWNER/NAME --base <default-branch> --head <your-login>:<bran
 python3 "$SKILL_DIR/scripts/log.py" add --repo OWNER/NAME --event pr_opened --url <PR URL> --summary "<title>"
 ```
 
-For an approved issue: `can-submit --kind issue`, then
+For an approved issue: `can-submit --kind issue`, check the body with
+`attribution.py check --path <clone> --body <body.md>`, then
 `gh issue create --repo OWNER/NAME --title ... --body-file ...` and log
 `issue_opened`. Give the user the link. Do not open the PR as draft unless the
 user asks. After submitting, do not comment further, request reviews, or ping
